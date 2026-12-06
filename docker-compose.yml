@@ -1,0 +1,123 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: busticket-postgres
+    environment:
+      POSTGRES_USER: busticket
+      POSTGRES_PASSWORD: busticket123
+      POSTGRES_DB: busticket
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busticket"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: busticket-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: busticket-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  user-service:
+    build: ./services/user-service
+    container_name: busticket-user-service
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgresql://busticket:busticket123@postgres:5432/busticket
+      JWT_SECRET: expressgo-super-secret-jwt-key-2024
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  bus-service:
+    build: ./services/bus-service
+    container_name: busticket-bus-service
+    ports:
+      - "3002:3002"
+    environment:
+      PORT: 3002
+      DATABASE_URL: postgresql://busticket:busticket123@postgres:5432/busticket
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      JWT_SECRET: expressgo-super-secret-jwt-key-2024
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+
+  booking-service:
+    build: ./services/booking-service
+    container_name: busticket-booking-service
+    ports:
+      - "3003:3003"
+    environment:
+      PORT: 3003
+      DATABASE_URL: postgresql://busticket:busticket123@postgres:5432/busticket
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: expressgo-super-secret-jwt-key-2024
+      BUS_SERVICE_URL: http://bus-service:3002
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  api-gateway:
+    build: ./services/api-gateway
+    container_name: busticket-api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: 8080
+      USER_SERVICE_URL: http://user-service:3001
+      BUS_SERVICE_URL: http://bus-service:3002
+      BOOKING_SERVICE_URL: http://booking-service:3003
+      JWT_SECRET: expressgo-super-secret-jwt-key-2024
+    depends_on:
+      - user-service
+      - bus-service
+      - booking-service
+
+  frontend:
+    build: ./frontend
+    container_name: busticket-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:8080
+      VITE_BOOKING_URL: http://localhost:3003
+      VITE_WS_URL: ws://localhost:3003
+    depends_on:
+      - api-gateway
+
+volumes:
+  postgres_data:
